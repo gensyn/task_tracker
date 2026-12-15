@@ -1,6 +1,7 @@
 """Platform for sensor integration."""
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta, datetime, date
 from functools import partial
 from logging import getLogger
@@ -86,6 +87,7 @@ class TaskTrackerSensor(RestoreSensor, SensorEntity):
         self.task_interval_override: str | None = task_interval_override
         self.due_soon_override: str | None = due_soon_override
         self.dependencies: list[str] = dependencies or []
+        self._todo_sync_lock = asyncio.Lock()
         # Effective values after applying overrides; initialised to configured values
         self._effective_active: bool = active
         self._effective_due_soon_days: int = due_soon_days
@@ -352,24 +354,16 @@ class TaskTrackerSensor(RestoreSensor, SensorEntity):
 
     async def async_sync_todo_list(self, todo_list: str) -> None:
         """Add, update, or remove this task's item in *todo_list* as appropriate."""
-        existing_item: dict | None = await self.async_get_item_from_todo_list(todo_list)
+        async with self._todo_sync_lock:
+            existing_item: dict | None = await self.async_get_item_from_todo_list(todo_list)
 
-        if self._effective_active and self._attr_native_value in [CONST_DUE, CONST_DUE_SOON]:
-            # there is supposed to be an item in the todo list
-            if existing_item is None:
-                # The item does not exist, so we need to add it
-                await self.async_add_item_to_todo_list(todo_list)
-                return
-            # the item exists but the status and due date might be wrong
-            # even if the current status and due date are correct, it is easiest to just update the item
-            await self.async_update_item_in_todo_list(todo_list)
-        else:
-            # there is NOT supposed to be an item in the todo list
-            if existing_item is None:
-                # The item does not exist, so no action is needed
-                return
-            # The item exists, so we need to remove it
-            await self.async_remove_item_from_todo_list(todo_list)
+            if self._effective_active and self._attr_native_value in [CONST_DUE, CONST_DUE_SOON]:
+                if existing_item is None:
+                    await self.async_add_item_to_todo_list(todo_list)
+                else:
+                    await self.async_update_item_in_todo_list(todo_list)
+            elif existing_item is not None:
+                await self.async_remove_item_from_todo_list(todo_list)
 
     async def async_add_item_to_todo_list(self, todo_list: str) -> None:
         """Add the item to the todo list."""
@@ -377,14 +371,14 @@ class TaskTrackerSensor(RestoreSensor, SensorEntity):
             CONF_ENTITY_ID: todo_list,
             "item": self.entry_name,
             "due_date": self.due_date
-        })
+        }, blocking=True)
 
     async def async_remove_item_from_todo_list(self, todo_list: str) -> None:
         """Remove the item from the todo list."""
         await self.async_call_service("remove_item", {
             CONF_ENTITY_ID: todo_list,
             "item": self.entry_name,
-        })
+        }, blocking=True)
 
     async def async_update_item_in_todo_list(self, todo_list: str) -> None:
         """Update the item in the todo list."""
@@ -393,7 +387,7 @@ class TaskTrackerSensor(RestoreSensor, SensorEntity):
             "item": self.entry_name,
             "status": "needs_action",
             "due_date": self.due_date,
-        })
+        }, blocking=True)
 
     async def async_get_item_from_todo_list(self, todo_list: str) -> dict | None:
         """Get the todo item from the todo list."""

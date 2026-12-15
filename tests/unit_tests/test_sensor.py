@@ -1,3 +1,4 @@
+import asyncio
 import sys
 import unittest
 from datetime import date
@@ -46,6 +47,7 @@ def make_sensor(
     repeat_days_before_end=0,
     repeat_months_interval=1,
     coordinator=None,
+    dependencies=None,
 ):
     if hass is None:
         hass = MagicMock()
@@ -78,6 +80,7 @@ def make_sensor(
         active_override=active_override,
         task_interval_override=task_interval_override,
         due_soon_override=due_soon_override,
+        dependencies=dependencies,
     )
 
 
@@ -324,6 +327,47 @@ class TestTaskTrackerSensorFilterStateChanges(unittest.TestCase):
 
 
 class TestTaskTrackerSensorSyncTodoList(unittest.IsolatedAsyncioTestCase):
+
+    async def test_overlapping_dependency_updates_add_only_one_item(self):
+        hass = MagicMock()
+        dependency = MagicMock(state=CONST_DONE)
+        hass.states.get.return_value = dependency
+        sensor = make_sensor(
+            hass=hass,
+            todo_lists=["todo.list1"],
+            dependencies=["sensor.dependency"],
+        )
+        sensor.hass = hass
+        items = []
+        add_started = asyncio.Event()
+        finish_add = asyncio.Event()
+
+        async def call_service(*, domain, service, service_data, blocking, return_response):
+            if service == "get_items":
+                return {"todo.list1": {"items": list(items)}}
+            self.assertTrue(blocking)
+            if service == "add_item":
+                add_started.set()
+                await finish_add.wait()
+                items.append({"summary": service_data["item"]})
+
+        hass.services.async_call = AsyncMock(side_effect=call_service)
+        await sensor.async_update()
+        self.assertEqual(sensor._attr_native_value, CONST_DONE)
+        self.assertEqual(items, [])
+
+        dependency.state = CONST_DUE
+        first = asyncio.create_task(sensor.async_update())
+        await add_started.wait()
+        second = asyncio.create_task(sensor.async_update())
+        await asyncio.sleep(0)
+        finish_add.set()
+        await asyncio.gather(first, second)
+
+        self.assertEqual(sensor._attr_native_value, CONST_DUE)
+        self.assertEqual(items, [{"summary": "Test Task"}])
+        calls = hass.services.async_call.call_args_list
+        self.assertEqual(sum(call.kwargs["service"] == "add_item" for call in calls), 1)
 
     async def test_adds_item_when_due_and_not_exists(self):
         sensor = make_sensor(task_interval_value=7, due_soon_days=0)
