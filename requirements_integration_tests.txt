@@ -1,1 +1,3 @@
 pytest-homeassistant==2026.12.3
+# pytest-homeassistant's Bluetooth fixture requires recover_adapter, removed in 10.x.
+habluetooth==9.0.0
